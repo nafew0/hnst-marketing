@@ -29,7 +29,7 @@ for each other. Live updates never change dev, and dev updates never change live
 
 1. `hnst-dev.env`: a copy of `hnst.env` with `NEXT_PUBLIC_BASE_URL` set to
    `https://dev.hnst.marketing`, `DATABASE_URL` ending in `/hnst_dev`,
-   `MEDIA_DIR=/srv/hnst-dev/media/uploads`, `WALL_MEDIA_DIR=/srv/hnst-dev/wall`,
+   `MEDIA_DIR=/srv/media-dev/uploads` (readable by nginx, like `/srv/media`), `WALL_MEDIA_DIR=/srv/hnst-dev/wall`,
    and every `GHL_` line removed. Owner root, group hnst, mode 640.
 2. The database: `createdb -O hnst hnst_dev`, then `pg_restore --no-owner
    --no-privileges` a dump from `/srv/hnst/backups` into it as hnst.
