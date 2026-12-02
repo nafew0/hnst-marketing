@@ -10,7 +10,7 @@ app icons, packages and the earlier pages) reviewable.
 | Code             | `/srv/hnst/current`, updated by `hnst-update` | `/srv/hnst-dev/current`, updated by `hnst-dev-update` |
 | Settings         | `/etc/hnst/hnst.env`                          | `/etc/hnst/hnst-dev.env`                              |
 | Database         | `hnst`                                        | `hnst_dev`                                            |
-| Uploads and wall | `/srv/media`, `/srv/hnst/wall`                | `/srv/hnst-dev/media`, `/srv/hnst-dev/wall`           |
+| Uploads and wall | `/srv/media`, `/srv/hnst/wall`                | `/srv/media-dev`, `/srv/hnst-dev/wall`                |
 | GoHighLevel      | Connected                                     | None: forms save on dev and go nowhere                |
 | Search engines   | Indexed                                       | `X-Robots-Tag: noindex, nofollow`                     |
 
