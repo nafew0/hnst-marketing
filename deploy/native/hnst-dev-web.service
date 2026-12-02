@@ -1,0 +1,22 @@
+[Unit]
+Description=HONEST dev website (dev.hnst.marketing; own database, no GoHighLevel)
+After=network.target postgresql.service
+
+[Service]
+User=hnst
+Group=hnst
+WorkingDirectory=/srv/hnst-dev/current/web
+EnvironmentFile=/etc/hnst/hnst-dev.env
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=3101
+ExecStart=/opt/hnst/node/bin/node server.js
+Restart=always
+RestartSec=5
+MemoryMax=3G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

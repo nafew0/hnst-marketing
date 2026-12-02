@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Builds and runs dev.hnst.marketing: a second copy of the site beside the live
+# one, with its own database (hnst_dev), uploads and wall photos, and no
+# GoHighLevel connection, so nothing done on dev reaches a real lead.
+#   sudo hnst-dev-update           deploy origin/main to dev
+#   sudo hnst-dev-update <ref>     deploy a branch, tag or commit to dev
+#
+# The live site (hnst.marketing, hnst-update) is never touched. Setup and the
+# reasons are in deploy/native/README-dev.md.
+set -euo pipefail
+
+ROOT=/srv/hnst-dev
+REPO=$ROOT/repo
+RELEASES=$ROOT/releases
+CURRENT=$ROOT/current
+BUILD_ROOT=/srv/hnst/buildroot
+ENV_FILE=/etc/hnst/hnst-dev.env
+HEALTH_URL=http://127.0.0.1:3101/api/health
+UPSTREAM=https://github.com/nafew0/hnst-marketing.git
+KEEP=2
+
+die() {
+  echo "hnst-dev-update: $*" >&2
+  exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || die "run with sudo"
+ref=${1:-main}
+case "$ref" in
+  *[!A-Za-z0-9._/-]*) die "unexpected characters in ref: $ref" ;;
+esac
+
+# Dev must never write to the live database or send leads to GoHighLevel.
+[ -f "$ENV_FILE" ] || die "no $ENV_FILE"
+grep -qE '^DATABASE_URL=.*/hnst_dev$' "$ENV_FILE" ||
+  die "DATABASE_URL in $ENV_FILE must point at the hnst_dev database"
+if grep -qE '^GHL_' "$ENV_FILE"; then
+  die "$ENV_FILE has GHL_ settings; dev runs without GoHighLevel"
+fi
+
+# One build at a time: the live update uses the same build folder.
+exec 9>/run/hnst-update.lock
+flock -w 1800 9 || die "another update is still running"
+
+as_hnst() {
+  sudo -u hnst -H bash -c '
+    set -euo pipefail
+    set -a; . "$0"; set +a
+    export PATH=/opt/hnst/node/bin:/opt/hnst/bun:$PATH
+    cd "$1"; shift
+    "$@"
+  ' "$ENV_FILE" "$REPO" "$@"
+}
+
+# As hnst-update's build_in_root, with dev's copy and settings in the live
+# copy's place. The mounts are private to this build and vanish with it.
+build_in_root() {
+  [ -x "$BUILD_ROOT/usr/bin/env" ] || die "no build folder; run: sudo hnst-buildroot"
+  nice -n 10 ionice -c 2 -n 7 unshare --mount --propagation private bash -c '
+    set -euo pipefail
+    root=$0
+    mount --bind /srv/hnst-dev/repo "$root/srv/hnst/repo"
+    mount --bind /opt/hnst "$root/opt/hnst"
+    mount -o remount,bind,ro "$root/opt/hnst"
+    mount --bind /etc/hnst "$root/etc/hnst"
+    mount -o remount,bind,ro "$root/etc/hnst"
+    mount -t proc proc "$root/proc"
+    mount --bind /dev "$root/dev"
+    chroot --userspec="$(id -u hnst):$(id -g hnst)" "$root" /usr/bin/env -i \
+      HOME=/srv/hnst PATH=/opt/hnst/node/bin:/opt/hnst/bun:/usr/bin:/bin \
+      bash -c "set -euo pipefail; set -a; . /etc/hnst/hnst-dev.env; set +a; cd /srv/hnst/repo; bun run build"
+  ' "$BUILD_ROOT"
+}
+
+echo "== fetch $ref"
+if [ ! -d "$REPO/.git" ]; then
+  install -d -o hnst -g hnst "$ROOT"
+  sudo -u hnst -H git clone --quiet "$UPSTREAM" "$REPO"
+fi
+as_hnst git fetch --quiet --prune origin
+if as_hnst git rev-parse --verify --quiet "origin/$ref^{commit}" >/dev/null; then
+  as_hnst git checkout --quiet --force --detach "origin/$ref"
+else
+  as_hnst git checkout --quiet --force --detach "$ref"
+fi
+sha=$(as_hnst git rev-parse --short HEAD)
+
+echo "== install"
+as_hnst bun install --frozen-lockfile --ignore-scripts
+
+echo "== migrate (hnst_dev)"
+as_hnst bun scripts/migrate.ts
+as_hnst bash -c 'bunx payload migrate </dev/null'
+
+echo "== build"
+as_hnst rm -rf .next/cache/fetch-cache
+build_in_root
+
+echo "== release"
+release=$RELEASES/$(date -u +%Y%m%d%H%M%S)-$sha
+install -d -o hnst -g hnst "$RELEASES"
+as_hnst bash -c '
+  set -euo pipefail
+  mkdir -p "$1.partial/web"
+  cp -a .next/standalone/. "$1.partial/web/"
+  cp -a .next/static "$1.partial/web/.next/static"
+  cp -a public "$1.partial/web/public"
+  mv "$1.partial" "$1"
+' _ "$release"
+previous=$(readlink -f "$CURRENT" 2>/dev/null || true)
+ln -sfn "$release" "$CURRENT.next"
+mv -T "$CURRENT.next" "$CURRENT"
+chown -h hnst:hnst "$CURRENT"
+systemctl restart hnst-dev-web
+
+echo "== health"
+for _ in $(seq 1 45); do
+  if curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null | grep -q '"ok":true'; then
+    ls -1 "$RELEASES" | grep -v '\.partial$' | sort -r | tail -n +$((KEEP + 1)) | while read -r name; do
+      if [ "$RELEASES/$name" != "$release" ] && [ "$RELEASES/$name" != "$previous" ]; then
+        rm -rf -- "${RELEASES:?}/$name"
+      fi
+    done
+    echo "dev deployed $(basename "$release")"
+    exit 0
+  fi
+  sleep 2
+done
+
+journalctl -u hnst-dev-web -n 30 --no-pager >&2 || true
+if [ -n "$previous" ] && [ -d "$previous" ]; then
+  echo "going back to $(basename "$previous")" >&2
+  ln -sfn "$previous" "$CURRENT.next"
+  mv -T "$CURRENT.next" "$CURRENT"
+  systemctl restart hnst-dev-web
+fi
+die "dev update failed its health check"
